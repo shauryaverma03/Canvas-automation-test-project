@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Anti-AI Canvas Testbed</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0f172a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: 'Courier New', monospace;
+      color: #94a3b8;
+      gap: 12px;
+    }
+    h1 { color: #e2e8f0; font-size: 1rem; letter-spacing: 2px; text-transform: uppercase; }
+    #status { font-size: 0.75rem; color: #64748b; min-height: 18px; }
+    #errorBanner {
+      display: none;
+      background: rgba(239,68,68,0.12);
+      border: 1px solid #ef4444;
+      color: #fca5a5;
+      padding: 6px 18px;
+      border-radius: 6px;
+      font-size: 0.75rem;
+      max-width: 620px;
+      text-align: center;
+    }
+    canvas { border: 1px solid #1e293b; cursor: crosshair; display: block; }
+    #log {
+      font-size: 0.65rem;
+      color: #475569;
+      max-width: 622px;
+      width: 622px;
+      text-align: left;
+      min-height: 80px;
+    }
+    #log div { border-bottom: 1px solid #1e293b; padding: 2px 0; }
+  </style>
+</head>
+<body>
+  <h1>Anti-AI Canvas Testbed</h1>
+  <div id="status">Connecting to WebSocket…</div>
+  <div id="errorBanner"></div>
+  <canvas id="grid"></canvas>
+  <div id="log"></div>
+
+<script>
+  // ── Grid constants — MUST match testbed/server.js and src/automation.ts ────
+  const ROWS   = 8;
+  const COLS   = 10;
+  const CELL_W = 60;   // cell width  in canvas pixels
+  const CELL_H = 60;   // cell height in canvas pixels
+  const GAP    = 2;    // gap between cells
+
+  const TARGET = { row: 4, col: 6 };
+
+  // Color palette — pixel values are what automation.ts detects
+  const COLOR = {
+    bg:            '#0f172a',
+    // LOADING: rgb(55, 65, 81)  ← automation polls for this color
+    loading:       '#374151',
+    // ACTIVE (regular cells): rgb(34, 197, 94)
+    active:        '#22c55e',
+    // TARGET ACTIVE: rgb(99, 102, 241)  ← automation detects transition to THIS
+    targetActive:  '#6366f1',
+    // TARGET BORDER (always visible — helps operator identify the cell)
+    targetBorder:  '#a5b4fc',
+    // ERROR: rgb(239, 68, 68)  ← shown when corrupt payload is rejected
+    error:         '#ef4444',
+    // DRAG highlight
+    drag:          '#f59e0b',
+    // CLICK ripple
+    click:         'rgba(255,255,255,0.55)',
+  };
+
+  // ── Canvas setup ─────────────────────────────────────────────────────────
+  const canvas = document.getElementById('grid');
+  const ctx    = canvas.getContext('2d');
+  canvas.width  = COLS * (CELL_W + GAP) - GAP;   // 618px
+  canvas.height = ROWS * (CELL_H + GAP) - GAP;   // 478px
+
+  // Per-cell state matrix
+  const gridState = Array.from({ length: ROWS }, () => Array(COLS).fill('loading'));
+
+  let dragState    = null;   // { row, col, startX, dx }
+  let clickedCell  = null;   // { row, col, expiry }
+
+  // ── Rendering ─────────────────────────────────────────────────────────────
+  function cellXY(row, col) {
+    return { x: col * (CELL_W + GAP), y: row * (CELL_H + GAP) };
+  }
+
+  function drawCell(row, col) {
+    const { x, y }  = cellXY(row, col);
+    const status     = gridState[row][col];
+    const isTarget   = (row === TARGET.row && col === TARGET.col);
+    const isDragging = dragState && dragState.row === row && dragState.col === col;
+
+    let fill;
+    if (status === 'error') {
+      fill = COLOR.error;
+    } else if (status === 'active' || status === 'target_active') {
+      if (isDragging)  fill = COLOR.drag;
+      else if (isTarget) fill = COLOR.targetActive;
+      else               fill = COLOR.active;
+    } else {
+      fill = COLOR.loading;
+    }
+
+    ctx.fillStyle = fill;
+    ctx.fillRect(x, y, CELL_W, CELL_H);
+
+    // Target cell always gets a visible indigo border so screen-recording viewers
+    // can identify it at a glance regardless of loading / active state
+    if (isTarget) {
+      ctx.strokeStyle = COLOR.targetBorder;
+      ctx.lineWidth   = 2;
+      ctx.strokeRect(x + 1, y + 1, CELL_W - 2, CELL_H - 2);
+
+      // Label "TARGET" in tiny text when loading so operator can see it
+      if (status === 'loading') {
+        ctx.fillStyle  = '#a5b4fc';
+        ctx.font       = '9px monospace';
+        ctx.fillText('TARGET', x + 4, y + CELL_H - 5);
+      }
+    }
+
+    // Brief white-ring ripple after automation click
+    if (clickedCell && clickedCell.row === row && clickedCell.col === col &&
+        Date.now() < clickedCell.expiry) {
+      ctx.strokeStyle = COLOR.click;
+      ctx.lineWidth   = 2;
+      ctx.strokeRect(x + 4, y + 4, CELL_W - 8, CELL_H - 8);
+    }
+
+    // Drag offset label
+    if (isDragging) {
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.font      = '10px monospace';
+      ctx.fillText(`dx=${dragState.dx}px`, x + 3, y + CELL_H - 4);
+    }
+  }
+
+  function redraw() {
+    ctx.fillStyle = COLOR.bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    for (let r = 0; r < ROWS; r++)
+      for (let c = 0; c < COLS; c++)
+        drawCell(r, c);
+  }
+
+  redraw();   // initial blank grid
+
+  // ── UI helpers ────────────────────────────────────────────────────────────
+  const statusEl  = document.getElementById('status');
+  const errorEl   = document.getElementById('errorBanner');
+  const logEl     = document.getElementById('log');
+
+  function appendLog(msg) {
+    const d = document.createElement('div');
+    d.textContent = `[${new Date().toISOString().slice(11,23)}] ${msg}`;
+    logEl.insertBefore(d, logEl.firstChild);
+    if (logEl.children.length > 12) logEl.removeChild(logEl.lastChild);
+  }
+
+  function showError(msg) {
+    errorEl.textContent = `⚠ CORRUPT PAYLOAD REJECTED: ${msg}`;
+    errorEl.style.display = 'block';
+    appendLog(`ERROR BANNER: ${msg}`);
+    setTimeout(() => { errorEl.style.display = 'none'; }, 5000);
+  }
+
+  // ── WebSocket connection ──────────────────────────────────────────────────
+  const ws = new WebSocket('ws://localhost:3001');
+
+  ws.onopen = () => {
+    statusEl.textContent = '● Connected — receiving cell data…';
+    appendLog('WebSocket connected to ws://localhost:3001');
+  };
+
+  ws.onmessage = (evt) => {
+    let data;
+    try {
+      data = JSON.parse(evt.data);
+    } catch {
+      appendLog('PARSE ERROR: ' + evt.data.toString().substring(0, 80));
+      showError('Unparseable JSON received');
+      return;
+    }
+
+    // ── Corrupted payload detection ────────────────────────────────────────
+    // Reject payloads where balance is not a finite number within valid range,
+    // or where an injected corruptField is detected
+    if ('balance' in data || '_injectedCorruption' in data) {
+      const bal = data.balance;
+      const isCorrupt =
+        typeof bal !== 'number' ||
+        !isFinite(bal)          ||
+        bal > 1_000_000         ||
+        '_injectedCorruption' in data;
+
+      if (isCorrupt) {
+        showError(`balance="${bal}" is invalid (type=${typeof bal}). Payload rejected.`);
+        // Mark any cells in this payload as error state so automation can scan for red pixels
+        const badCells = data.updates || data.cells || [];
+        badCells.forEach(u => {
+          if (gridState[u.row] !== undefined) gridState[u.row][u.col] = 'error';
+        });
+        // If no specific cells, mark target cell as error to guarantee red pixels exist
+        if (badCells.length === 0) {
+          gridState[TARGET.row][TARGET.col] = 'error';
+        }
+        redraw();
+        appendLog(`Corrupt payload REJECTED — error cells rendered`);
+        return;   // discard the rest of this payload
+      }
+    }
+
+    // ── Normal cell_update processing ─────────────────────────────────────
+    if (data.type === 'cell_update') {
+      (data.updates || []).forEach(u => {
+        // Never overwrite an error cell — it must stay red for the assertion check
+        if (gridState[u.row]?.[u.col] !== 'error') {
+          gridState[u.row][u.col] = u.status;
+        }
+      });
+
+      const activeCount = gridState.flat().filter(s => s === 'active').length;
+      statusEl.textContent =
+        `● tick=${data.tick} | active=${activeCount}/${ROWS * COLS} | target=${gridState[TARGET.row][TARGET.col]}`;
+      redraw();
+    }
+  };
+
+  ws.onerror = () => {
+    statusEl.textContent = '✖ WebSocket error — is testbed running?';
+    showError('WebSocket connection failed');
+  };
+
+  ws.onclose = () => {
+    statusEl.textContent = '○ Disconnected';
+    appendLog('WebSocket closed');
+  };
+
+  // ── Mouse drag / click handling ───────────────────────────────────────────
+  function getCell(evt) {
+    const rect = canvas.getBoundingClientRect();
+    const mx   = evt.clientX - rect.left;
+    const my   = evt.clientY - rect.top;
+    const col  = Math.floor(mx / (CELL_W + GAP));
+    const row  = Math.floor(my / (CELL_H + GAP));
+    if (col >= 0 && col < COLS && row >= 0 && row < ROWS) return { row, col };
+    return null;
+  }
+
+  canvas.addEventListener('mousedown', evt => {
+    const cell = getCell(evt);
+    if (!cell) return;
+    if (gridState[cell.row][cell.col] === 'active' || cell.row === TARGET.row && cell.col === TARGET.col) {
+      dragState = { row: cell.row, col: cell.col, startX: evt.clientX, dx: 0 };
+      appendLog(`mousedown at cell (${cell.row},${cell.col}) status=${gridState[cell.row][cell.col]}`);
+    }
+  });
+
+  canvas.addEventListener('mousemove', evt => {
+    if (!dragState) return;
+    dragState.dx = Math.round(evt.clientX - dragState.startX);
+    redraw();
+  });
+
+  canvas.addEventListener('mouseup', evt => {
+    if (!dragState) return;
+    appendLog(`drag complete: dx=${dragState.dx}px on cell (${dragState.row},${dragState.col})`);
+    dragState = null;
+    redraw();
+  });
+
+  canvas.addEventListener('click', evt => {
+    const cell = getCell(evt);
+    if (!cell) return;
+    const status = gridState[cell.row][cell.col];
+    appendLog(`click on cell (${cell.row},${cell.col}) status=${status}`);
+    if (status !== 'loading') {
+      // Flash click ripple for 600ms
+      clickedCell = { row: cell.row, col: cell.col, expiry: Date.now() + 600 };
+      setTimeout(() => { clickedCell = null; redraw(); }, 620);
+      redraw();
+    }
+  });
+</script>
+</body>
+</html>

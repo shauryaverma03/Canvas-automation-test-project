@@ -1,0 +1,22 @@
+{
+  "name": "canvas-automation-challenge",
+  "version": "1.0.0",
+  "description": "Anti-AI Canvas Automation — Node.js + TypeScript + Playwright (Q1 Submission)",
+  "scripts": {
+    "testbed": "node testbed/server.js",
+    "test": "npx playwright test",
+    "test:headed": "npx playwright test --headed",
+    "build": "tsc --noEmit",
+    "install:browsers": "npx playwright install chromium",
+    "setup": "npm install && npx playwright install chromium"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.0",
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.0",
+    "typescript": "^5.7.0"
+  }
+}
